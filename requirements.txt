@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+python-multipart
+simple-salesforce
+pdfplumber
+python-dotenv
+jinja2

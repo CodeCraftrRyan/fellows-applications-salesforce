@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Review &amp; Map – Fellows Applications</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-50 min-h-screen p-6">
+  <div class="max-w-4xl mx-auto">
+
+    <!-- Header -->
+    <div class="flex items-center justify-between mb-6">
+      <div>
+        <h1 class="text-2xl font-bold text-gray-800">Review Extracted Data</h1>
+        <p class="text-gray-500 text-sm mt-1">From: <span class="font-medium text-gray-700">{{ filename }}</span>
+          {% if application_year %}
+            &nbsp;·&nbsp; Application year: <span class="font-medium text-blue-600">{{ application_year }}</span>
+          {% else %}
+            &nbsp;·&nbsp; <span class="text-amber-500 font-medium">⚠ No application year entered — caregiver start year will not be calculated</span>
+          {% endif %}
+        </p>
+      </div>
+      <a href="/" class="text-sm text-blue-600 hover:underline">← Upload another</a>
+    </div>
+
+    <!-- Step 1: Extracted Fields -->
+    <div class="bg-white rounded-2xl shadow p-6 mb-6">
+      <h2 class="text-lg font-semibold text-gray-700 mb-4">Step 1 — Extracted Fields (editable)</h2>
+      <div id="extractedFields" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {% for key, value in extracted.items() %}
+        {% if not key.startswith('_raw_') %}
+        <div>
+          <label class="block text-xs font-medium text-gray-500 mb-1">{{ key }}</label>
+          <input type="text" data-field="{{ key }}" value="{{ value }}"
+                 class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"/>
+        </div>
+        {% endif %}
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- Step 2: Find Salesforce Record -->
+    <div class="bg-white rounded-2xl shadow p-6 mb-6">
+      <h2 class="text-lg font-semibold text-gray-700 mb-4">Step 2 — Find Salesforce Program Engagement Record</h2>
+      <div class="flex gap-2">
+        <input id="searchInput" type="text" placeholder="Search by name…"
+               class="flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"/>
+        <button onclick="searchRecords()"
+                class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+          Search
+        </button>
+      </div>
+      <div id="searchResults" class="mt-3 space-y-2 hidden"></div>
+      <div id="selectedRecord" class="hidden mt-3 flex items-center gap-2 bg-blue-50 border border-blue-200 rounded-lg px-4 py-2">
+        <span class="text-blue-600 text-sm font-medium">✓ Selected:</span>
+        <span id="selectedRecordName" class="text-sm text-gray-800"></span>
+        <button onclick="clearRecord()" class="ml-auto text-xs text-gray-400 hover:text-red-500">Remove</button>
+      </div>
+    </div>
+
+    <!-- Step 3: Confirm Mapping -->
+    <div id="mappingSection" class="bg-white rounded-2xl shadow p-6 mb-6 hidden">
+      <h2 class="text-lg font-semibold text-gray-700 mb-1">Step 3 — Confirm Field Mapping</h2>
+      <p class="text-xs text-gray-400 mb-4">These fields will be written to the selected Salesforce record.</p>
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-left text-xs text-gray-400 border-b">
+            <th class="pb-2 font-medium">PDF Field</th>
+            <th class="pb-2 font-medium text-amber-500">Raw PDF Answer</th>
+            <th class="pb-2 font-medium">Value to Save</th>
+            <th class="pb-2 font-medium">Salesforce Field</th>
+          </tr>
+        </thead>
+        <tbody id="mappingRows" class="divide-y divide-gray-100"></tbody>
+      </table>
+    </div>
+
+    <!-- Step 4: Update -->
+    <div id="updateSection" class="hidden">
+      <button onclick="updateRecord()"
+              class="w-full bg-green-600 hover:bg-green-700 text-white font-semibold py-3 rounded-xl transition-colors">
+        Update Salesforce Record
+      </button>
+    </div>
+
+    <!-- Success / Error -->
+    <div id="successBanner" class="hidden mt-4 bg-green-50 border border-green-200 rounded-xl p-4 text-green-700 text-sm font-medium"></div>
+    <div id="errorBanner" class="hidden mt-4 bg-red-50 border border-red-200 rounded-xl p-4 text-red-700 text-sm"></div>
+
+  </div>
+
+  <script>
+    const FIELD_MAP = {{ field_map | tojson }};
+    const RELATIONSHIP_PICKLIST = {{ relationship_picklist | tojson }};
+    const HOURS_PICKLIST = {{ hours_picklist | tojson }};
+    const EXTRACTED = {{ extracted | tojson }};
+
+    const PICKLIST_FIELDS = {
+      "Relationship to Care Recipient": RELATIONSHIP_PICKLIST,
+      "Hours Per Day Caregiving": HOURS_PICKLIST,
+    };
+
+    let selectedRecordId = null;
+
+    function getExtractedValues() {
+      const values = {};
+      document.querySelectorAll('#extractedFields input[data-field]').forEach(input => {
+        values[input.dataset.field] = input.value.trim();
+      });
+      return values;
+    }
+
+    function showError(msg) {
+      const el = document.getElementById('errorBanner');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      setTimeout(() => el.classList.add('hidden'), 6000);
+    }
+
+    async function searchRecords() {
+      const q = document.getElementById('searchInput').value.trim();
+      if (!q) return;
+      const res = await fetch(`/search-records?q=${encodeURIComponent(q)}`);
+      if (!res.ok) { showError(await res.text()); return; }
+      const records = await res.json();
+      const container = document.getElementById('searchResults');
+      container.innerHTML = '';
+      if (!records.length) {
+        container.innerHTML = '<p class="text-sm text-gray-400">No records found.</p>';
+      } else {
+        records.forEach(r => {
+          const btn = document.createElement('button');
+          btn.className = 'w-full text-left px-4 py-2 rounded-lg border border-gray-200 hover:border-blue-400 hover:bg-blue-50 text-sm transition-colors';
+          btn.textContent = r.name;
+          btn.onclick = () => selectRecord(r.id, r.name);
+          container.appendChild(btn);
+        });
+      }
+      container.classList.remove('hidden');
+    }
+
+    function selectRecord(id, name) {
+      selectedRecordId = id;
+      document.getElementById('selectedRecordName').textContent = name;
+      document.getElementById('selectedRecord').classList.remove('hidden');
+      document.getElementById('searchResults').classList.add('hidden');
+      loadMappingSection();
+    }
+
+    function clearRecord() {
+      selectedRecordId = null;
+      document.getElementById('selectedRecord').classList.add('hidden');
+      document.getElementById('mappingSection').classList.add('hidden');
+      document.getElementById('updateSection').classList.add('hidden');
+    }
+
+    function loadMappingSection() {
+      const extracted = getExtractedValues();
+      const tbody = document.getElementById('mappingRows');
+      tbody.innerHTML = '';
+
+      const RAW_FIELDS = new Set([
+        'Hours Per Day Caregiving',
+        'Caregiver Start Year',
+        'Relationship to Care Recipient',
+      ]);
+
+      Object.entries(FIELD_MAP).forEach(([pdfField, sfField]) => {
+        if (pdfField.startsWith('_raw_')) return;
+
+        const value = extracted[pdfField] ?? '';
+        const rawValue = RAW_FIELDS.has(pdfField) ? (EXTRACTED[`_raw_${pdfField}`] ?? '') : '';
+        const picklist = PICKLIST_FIELDS[pdfField];
+        const tr = document.createElement('tr');
+
+        let inputCell;
+        if (picklist) {
+          const options = picklist.map(opt =>
+            `<option value="${opt}" ${opt === value ? 'selected' : ''}>${opt}</option>`
+          ).join('');
+          inputCell = `<select data-sf-field="${sfField}"
+              class="w-full border border-gray-200 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300">
+              ${options}
+            </select>`;
+        } else {
+          inputCell = `<input type="text" data-sf-field="${sfField}" value="${value.replace(/"/g, '&quot;')}"
+              class="w-full border border-gray-200 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"/>`;
+        }
+
+        tr.innerHTML = `
+          <td class="py-2 pr-3 text-gray-500 align-top">${pdfField}</td>
+          <td class="py-2 pr-3 align-top">
+            ${rawValue
+              ? `<span class="text-amber-600 text-xs italic">${rawValue}</span>`
+              : `<span class="text-gray-300 text-xs">—</span>`}
+          </td>
+          <td class="py-2 pr-3 align-top">${inputCell}</td>
+          <td class="py-2 text-gray-400 text-xs font-mono align-top">${sfField}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      document.getElementById('mappingSection').classList.remove('hidden');
+      document.getElementById('updateSection').classList.remove('hidden');
+    }
+
+    async function updateRecord() {
+      if (!selectedRecordId) { showError('No record selected.'); return; }
+
+      const fields = {};
+      document.querySelectorAll('#mappingRows [data-sf-field]').forEach(el => {
+        if (el.value.trim()) {
+          fields[el.dataset.sfField] = el.value.trim();
+        }
+      });
+
+      if (!Object.keys(fields).length) { showError('No fields to update.'); return; }
+
+      const btn = document.querySelector('#updateSection button');
+      btn.disabled = true;
+      btn.textContent = 'Updating…';
+
+      const res = await fetch('/update-record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ record_id: selectedRecordId, fields }),
+      });
+
+      btn.disabled = false;
+      btn.textContent = 'Update Salesforce Record';
+
+      if (res.ok) {
+        const data = await res.json();
+        const banner = document.getElementById('successBanner');
+        banner.textContent = `✓ Successfully updated ${data.updated_fields.length} field(s) on record ${data.record_id}.`;
+        banner.classList.remove('hidden');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        showError('Update failed: ' + (await res.text()));
+      }
+    }
+
+    document.getElementById('searchInput').addEventListener('keydown', e => {
+      if (e.key === 'Enter') searchRecords();
+    });
+  </script>
+</body>
+</html>
